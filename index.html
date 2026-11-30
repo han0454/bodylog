@@ -1,4 +1,5 @@
 <!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png"><link rel="apple-touch-icon" href="icons/apple-touch-icon.png"><meta name="theme-color" content="#15191C"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="바디로그"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="application-name" content="바디로그">
 <style>:root{color-scheme:light}body{margin:0}[hidden]{display:none!important}</style></head><body>
 <title>바디로그</title>
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -2109,4 +2110,5 @@ async function logout(){await persist();sess.set(null);ACC=null;closeModal();ren
 })();
 })();
 </script>
+<script>if('serviceWorker' in navigator&&/github\.io$/.test(location.hostname)){addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));}</script>
 </body></html>
