@@ -858,12 +858,52 @@ function addLimbs(pm,src,v,w,h){
     const gd=gx.getImageData(0,0,w,h).data;
     for(let y=0;y<h;y++){const fy=Math.min(mh-1,Math.floor(y*mh/h))*mw;for(let x=0;x<w;x++){const i=y*w+x,a=gd[i*4+3];if(!a)continue;
       const p=f[fy+Math.min(mw-1,Math.floor(x*mw/w))]*a/255;if(p>v[i])v[i]=p}}
+    // wall showing through between arm and waist (hands on hips) or between the legs: only very sure pixels stay there
+    gx.clearRect(0,0,w,h);gx.fillStyle='#fff';const poly=pts=>{gx.beginPath();pts.forEach((p,k)=>k?gx.lineTo(p[0],p[1]):gx.moveTo(p[0],p[1]));gx.closePath();gx.fill()};
+    poly([P(11),P(13),P(15),P(23)]);poly([P(12),P(14),P(16),P(24)]);
+    {const hm=[(P(23)[0]+P(24)[0])/2,(P(23)[1]+P(24)[1])/2],km=[(P(25)[0]+P(26)[0])/2,(P(25)[1]+P(26)[1])/2];poly([[hm[0]+(km[0]-hm[0])*.3,hm[1]+(km[1]-hm[1])*.3],P(25),P(27),P(28),P(26)])}
+    const sd=gx.getImageData(0,0,w,h).data;
+    for(let i=0;i<w*h;i++)if(sd[i*4+3]>127)v[i]=Math.min(1,Math.max(0,(v[i]-.8)/.17));
     freeCanvas(g)});
   freeCanvas(t);
 }
+// edge-aware clean-up: snaps the soft outline to the real edges in the photo (guided filter), so legs, arms and hair look naturally cut instead of blobby
+function refineEdges(al,px,W,H){
+  const r=Math.max(2,Math.round(Math.max(W,H)/160)),eps=.0012,K=2.2;
+  // work only on the box around the person (less memory on phones)
+  let x0=W,y0=H,x1=-1,y1=-1;for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(al[(y*W+x)*4+3]){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
+  if(x1<0)return;x0=Math.max(0,x0-2*r);y0=Math.max(0,y0-2*r);x1=Math.min(W-1,x1+2*r);y1=Math.min(H-1,y1+2*r);
+  const w=x1-x0+1,h=y1-y0+1,n=w*h,F=()=>new Float32Array(n),tmp=F(),cnt=F(),scr=F();
+  const box=(a,o)=>{/* sum over a (2r+1)^2 window */
+    for(let y=0;y<h;y++){const row=y*w;let s=0;for(let x=0;x<=Math.min(r,w-1);x++)s+=a[row+x];
+      for(let x=0;x<w;x++){tmp[row+x]=s;const ad=x+r+1,rm=x-r;if(ad<w)s+=a[row+ad];if(rm>=0)s-=a[row+rm]}}
+    for(let x=0;x<w;x++){let s=0;for(let y=0;y<=Math.min(r,h-1);y++)s+=tmp[y*w+x];
+      for(let y=0;y<h;y++){o[y*w+x]=s;const ad=y+r+1,rm=y-r;if(ad<h)s+=tmp[ad*w+x];if(rm>=0)s-=tmp[rm*w+x]}}
+    return o};
+  scr.fill(1);box(scr,cnt);
+  const mean=(a,o)=>{box(a,o);for(let i=0;i<n;i++)o[i]/=cnt[i];return o};
+  const meanMul=(a,b)=>{for(let i=0;i<n;i++)scr[i]=a[i]*b[i];return mean(scr,F())};
+  const R=F(),G=F(),B=F(),P=F();
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x,j=((y+y0)*W+x+x0)*4;R[i]=px[j]/255;G[i]=px[j+1]/255;B[i]=px[j+2]/255;P[i]=al[j+3]/255}
+  const mR=mean(R,F()),mG=mean(G,F()),mB=mean(B,F()),mP=mean(P,F());
+  const aR=meanMul(R,P),aG=meanMul(G,P),aB=meanMul(B,P),bb=F();
+  {const vRR=meanMul(R,R),vRG=meanMul(R,G),vRB=meanMul(R,B),vGG=meanMul(G,G),vGB=meanMul(G,B),vBB=meanMul(B,B);
+  for(let i=0;i<n;i++){const r0=mR[i],g0=mG[i],b0=mB[i],p0=mP[i];
+    if(p0<=0||p0>=1){aR[i]=aG[i]=aB[i]=0;bb[i]=p0;continue}
+    const cR=aR[i]-r0*p0,cG=aG[i]-g0*p0,cB=aB[i]-b0*p0;
+    const a11=vRR[i]-r0*r0+eps,a12=vRG[i]-r0*g0,a13=vRB[i]-r0*b0,a22=vGG[i]-g0*g0+eps,a23=vGB[i]-g0*b0,a33=vBB[i]-b0*b0+eps;
+    const i11=a22*a33-a23*a23,i12=a13*a23-a12*a33,i13=a12*a23-a13*a22,i22=a11*a33-a13*a13,i23=a13*a12-a11*a23,i33=a11*a22-a12*a12;
+    const det=a11*i11+a12*i12+a13*i13||1e-9;
+    const x=(i11*cR+i12*cG+i13*cB)/det,y=(i12*cR+i22*cG+i23*cB)/det,z=(i13*cR+i23*cG+i33*cB)/det;
+    aR[i]=x;aG[i]=y;aB[i]=z;bb[i]=p0-x*r0-y*g0-z*b0}}
+  mean(aR,mR);mean(aG,mG);mean(aB,mB);mean(bb,aR);/* reuse arrays: mR..mB = mean a, aR = mean b; mP kept to spot sure areas */
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x,j=((y+y0)*W+x+x0)*4+3;
+    if(mP[i]<=0){al[j]=0;continue}if(mP[i]>=1)continue;
+    const q=(mR[i]*R[i]+mG[i]*G[i]+mB[i]*B[i]+aR[i]-.5)*K+.5;al[j]=Math.round(Math.min(1,Math.max(0,q))*255)}
+}
 async function loadPersonMask(id){
   if(!id||personMasks[id])return personMasks[id]||null;
-  const saved=await DB.get('seg4:'+id);
+  const saved=await DB.get('seg5:'+id);
   if(saved){try{const im=await loadImg(saved);const c=mk(im.naturalWidth,im.naturalHeight);c.getContext('2d').drawImage(im,0,0);personMasks[id]=c;return c}catch(e){}}
   const ph=await ensurePhoto(id);if(!ph)return null;
   const lm=await getSeg();
@@ -883,7 +923,7 @@ async function loadPersonMask(id){
   if(!got){freeCanvas(src);return null}
   const vv=new Float32Array(w*h);for(let i=0;i<w*h;i++)vv[i]=wt[i]?acc[i]/wt[i]:0;
   try{const pm=await getSegPose();addLimbs(pm,src,vv,w,h)}catch(e){console.warn('limbs',e)}
-  freeCanvas(src);
+  const gpx=src.getContext('2d').getImageData(0,0,w,h).data;freeCanvas(src);
   const out=mk(w,h),ox=out.getContext('2d'),d=ox.createImageData(w,h);
   for(let i=0;i<w*h;i++){const v=vv[i],a=Math.min(1,Math.max(0,(v-.45)/.3));d.data[i*4+3]=a*255}
   // keep the person only: small loose pieces (date text, wall bits) are dropped
@@ -892,11 +932,12 @@ async function loadPersonMask(id){
       while(st.length){const q=st.pop(),x=q%w;cnt++;for(const r of [x>0?q-1:-1,x<w-1?q+1:-1,q-w,q+w])if(r>=0&&r<w*h&&!lab[r]&&d.data[r*4+3]>=128){lab[r]=n;st.push(r)}}
       sizes.push(cnt)}
     const big=Math.max(0,...sizes);for(let i=0;i<w*h;i++){const L=lab[i];if(L&&sizes[L]<big*.12)d.data[i*4+3]=0;else if(!L&&d.data[i*4+3]>0){/* soft edge: keep only next to the person */const x=i%w;let near=false;for(const r of [i-1,i+1,i-w,i+w])if(r>=0&&r<w*h&&lab[r]&&sizes[lab[r]]>=big*.12){near=true;break}if(!near)d.data[i*4+3]=0}}}
+  try{refineEdges(d.data,gpx,w,h)}catch(e){console.warn('refine',e)}
   ox.putImageData(d,0,0);
   // soften the outline a little
-  const soft=mk(out.width,out.height),sx=soft.getContext('2d');sx.filter=`blur(${Math.max(1,out.width/500)}px)`;sx.drawImage(out,0,0);if(sx.filter==='none')sx.drawImage(out,0,0);
+  const soft=mk(out.width,out.height),sx=soft.getContext('2d');sx.filter=`blur(${Math.max(.5,out.width/1400)}px)`;sx.drawImage(out,0,0);if(sx.filter==='none')sx.drawImage(out,0,0);
   freeCanvas(out);personMasks[id]=soft;
-  try{DB.set('seg4:'+id,soft.toDataURL('image/png'));DB.del('seg3:'+id)}catch(e){}
+  try{DB.set('seg5:'+id,soft.toDataURL('image/png'));DB.del('seg4:'+id);DB.del('seg3:'+id)}catch(e){}
   return soft;
 }
 function cutFor(rec){
@@ -1893,7 +1934,7 @@ document.addEventListener('click',async e=>{
     case 'pt-color':{c.ptext={...ptOf(c),color:b.dataset.v};document.querySelectorAll('[data-act="pt-color"]').forEach(z=>z.classList.toggle('is-on',z===b));touch(c);drawAll();break}
     case 'mode-bg':{if(mode&&mode.kind==='bg'){mode=null;renderMain();break}if(!c.before.photo&&!c.after.photo){toast('먼저 사진을 추가해주세요');return}
       mode={kind:'bg'};renderMain();Promise.all(['before','after'].map(k=>c[k].photo?loadPersonMask(c[k].photo).catch(()=>null):null)).then(()=>{if(mode&&mode.kind==='bg')drawBgThumbs()});break}
-    case 'photo-reset':{['before','after'].forEach(k=>{const r=c[k];r.bg=null;r.erase=[];if(r.photo){delete personMasks[r.photo];delete cutCache[r.photo];delete erases[r.photo];DB.del('seg3:'+r.photo);DB.del('seg4:'+r.photo)}});touch(c);await persist();renderMain();toast('원래 사진으로 돌아왔어요');break}
+    case 'photo-reset':{['before','after'].forEach(k=>{const r=c[k];r.bg=null;r.erase=[];if(r.photo){delete personMasks[r.photo];delete cutCache[r.photo];delete erases[r.photo];DB.del('seg3:'+r.photo);DB.del('seg4:'+r.photo);DB.del('seg5:'+r.photo)}});touch(c);await persist();renderMain();toast('원래 사진으로 돌아왔어요');break}
     case 'bg-set':{const v=b.dataset.v;
       if(v!=='none'){toast('사람을 찾고 있어요…');const ms=await Promise.all(['before','after'].map(k=>c[k].photo?loadPersonMask(c[k].photo).catch(()=>null):'skip'));
         if(ms.some(m=>!m)){toast('사진에서 사람을 찾지 못했어요. 전신이 보이는 사진인지 확인하거나 인터넷 연결을 확인해주세요');break}}
