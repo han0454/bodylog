@@ -501,7 +501,7 @@ const active=()=>S.clients.find(c=>c.id===S.activeId)||null;
 let saveTimer=null;
 function markDirty(){const s=$('#saveState');s.classList.add('is-dirty');$('#saveText').textContent='저장 중…';clearTimeout(saveTimer);saveTimer=setTimeout(persist,500)}
 let ACC=null; // signed-in coach account {id,email}
-async function persist(){clearTimeout(saveTimer);if(!ACC)return false;const ok=await DB.set('state:'+ACC.id,JSON.stringify(S));const s=$('#saveState');s.classList.toggle('is-dirty',!ok);$('#saveText').textContent=ok?'저장됨':'이 브라우저에 저장 불가';return ok}
+async function persist(){clearTimeout(saveTimer);if(!ACC)return false;S.at=Date.now();const ok=await DB.set('state:'+ACC.id,JSON.stringify(S));if(ok)cloudSoon();const s=$('#saveState');s.classList.toggle('is-dirty',!ok);$('#saveText').textContent=ok?'저장됨':'이 브라우저에 저장 불가';return ok}
 function touch(c){if(c){c.updatedAt=Date.now()}markDirty()}
 
 /* ---------- sample client (generated drawing, clearly marked) ---------- */
@@ -559,7 +559,7 @@ async function ensurePhoto(id){
   if(!id||photos[id])return photos[id];
   if(id==='sample:before'){photos[id]=samplePhoto(false);return photos[id]}
   if(id==='sample:after'){photos[id]=samplePhoto(true);return photos[id]}
-  const v=await DB.get('img:'+id); if(!v)return null;
+  const v=await DB.get('img:'+id)||await cloudFetchImg(id); if(!v)return null;
   // photos are stored as raw bytes; older versions stored a Blob, which iPhone in-app browsers often fail to keep
   const blob=v instanceof Blob?v:v.buf?new Blob([v.buf],{type:v.type||'image/jpeg'}):null; if(!blob)return null;
   try{const url=URL.createObjectURL(blob);const im=await loadImg(url);photos[id]={el:im,w:im.naturalWidth,h:im.naturalHeight};return photos[id]}catch(e){return null}
@@ -1708,7 +1708,7 @@ function coachForm(){
     <label class="form-field">클럽 이름 (프로면 공유 이미지에 표시, 무료는 핏코치)<input id="f-club" maxlength="24" value="${esc(S.club||'')}" placeholder="핏코치"></label>
     <p style="margin:0;color:var(--muted);font-size:13px">${ACC&&ACC.demo?'둘러보기 모드 (가입 전)':'로그인: '+esc(ACC?ACC.email:'')}</p>
     ${ACC&&!ACC.demo?'<div class="row" style="gap:14px"><button type="button" class="linkbtn" data-act="pin-change">비밀번호 바꾸기</button><button type="button" class="linkbtn" style="color:var(--danger)" data-act="acct-delete">회원 탈퇴</button></div>':''}
-    <div style="background:var(--accent-soft);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px"><b style="font-size:14px">기록 백업</b><small style="color:var(--muted);line-height:1.5">고객 사진·수치·저장 기록을 파일 하나로 보관해요. 휴대폰을 바꾸거나 앱을 지워도 이 파일로 되살릴 수 있어요.</small>
+    ${cloudBox()}<div style="background:var(--accent-soft);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px"><b style="font-size:14px">기록 백업</b><small style="color:var(--muted);line-height:1.5">고객 사진·수치·저장 기록을 파일 하나로 보관해요. 휴대폰을 바꾸거나 앱을 지워도 이 파일로 되살릴 수 있어요.</small>
       <div class="row" style="gap:8px"><button type="button" class="btn btn--line btn--sm" data-act="backup">${ic('share')}백업 파일 만들기</button><button type="button" class="btn btn--line btn--sm" data-act="restore">백업 불러오기</button></div>
       <button type="button" class="linkbtn" style="align-self:flex-start" data-act="rescue">사라진 사진 되찾기</button></div>
     <div class="row"><button type="button" class="btn btn--line" id="logoutBtn">${ACC&&ACC.demo?'회원가입 하기':'로그아웃'}</button><span class="grow"></span><button type="button" class="btn btn--line" data-act="close">취소</button><button class="btn btn--primary" type="submit">저장</button></div></form>`,sh=>{
@@ -1730,7 +1730,7 @@ function pinChangeForm(){
       if(!/^\d{6}$/.test(n))return err('새 비밀번호는 숫자 6자리로 입력해주세요.');
       if(n!==sh.querySelector('#p-new2').value)return err('새 비밀번호 확인이 일치하지 않습니다.');
       if(/^(\d)\1{5}$/.test(n)||'0123456789'.includes(n)||'9876543210'.includes(n))return err('111111, 123456 같은 쉬운 번호는 쓸 수 없어요.');
-      a.salt=uid()+uid();a.hash=await pinHash(n,a.salt);await DB.set('accounts',accounts);closeModal();toast('비밀번호를 바꿨어요')})});
+      a.salt=uid()+uid();a.hash=await pinHash(n,a.salt);await DB.set('accounts',accounts);await cloudSetPin(n);closeModal();toast('비밀번호를 바꿨어요')})});
 }
 function deleteAccountForm(){
   modal(`<h3>회원 탈퇴</h3><p style="margin:0;line-height:1.6">탈퇴하면 <b>계정과 고객 기록, 사진이 모두 바로 지워지고</b> 되돌릴 수 없어요. 필요한 사진은 먼저 갤러리에 저장해두세요.</p>
@@ -1740,6 +1740,7 @@ function deleteAccountForm(){
     sh.querySelector('#d-go').addEventListener('click',async()=>{const err=m=>{const p=sh.querySelector('#d-err');p.textContent=m;p.hidden=false};
       const accounts=(await DB.get('accounts'))||[];const a=accounts.find(x=>x.id===ACC.id);
       if(!a||a.hash!==await pinHash(sh.querySelector('#d-pin').value,a.salt))return err('비밀번호가 맞지 않아요.');
+      if(CLOUD.on&&a.cloud){ACC.cloud=a.cloud;clearTimeout(CLOUD.timer);if(!await cloudDeleteAll())return err('서버에 있는 기록을 지우지 못했어요. 인터넷 연결을 확인하고 다시 눌러주세요.')}
       clearTimeout(saveTimer);const id=ACC.id;ACC=null;
       for(const c of S.clients){(c.history||[]).forEach(h=>DB.del('thumb:'+h.id));for(const k of ['before','after'])if(c[k].photo&&!c[k].photo.startsWith('sample:'))await DB.del('img:'+c[k].photo)}
       await DB.del('state:'+id);await DB.set('accounts',accounts.filter(x=>x.id!==id));sess.set(null);
@@ -1912,7 +1913,7 @@ document.addEventListener('click',async e=>{
     case 'restore':$('#backupInput').value='';$('#backupInput').click();break;
     case 'acct-delete':deleteAccountForm();break;
     case 'confirm-delete':{const name=c.name;(c.history||[]).forEach(h=>DB.del('thumb:'+h.id));for(const k of ['before','after'])if(c[k].photo&&!c[k].photo.startsWith('sample:'))DB.del('img:'+c[k].photo);
-      S.clients=S.clients.filter(x=>x.id!==c.id);S.activeId=S.clients[0]?.id||null;mode=null;closeModal();await persist();renderAll();toast(`${name} 고객을 삭제했습니다`);break}
+      S.clients=S.clients.filter(x=>x.id!==c.id);(S.gone=S.gone||[]).push(c.id);S.activeId=S.clients[0]?.id||null;mode=null;closeModal();await persist();renderAll();toast(`${name} 고객을 삭제했습니다`);break}
     case 'save':{if(TRIAL){premiumSheet();toast('써보기 중에는 저장이 안 돼요');break}if(mode)mode=null;try{await document.fonts.ready}catch(e){}
       const thumb=renderCard(.36).toDataURL('image/jpeg',.82);
       const snap={id:uid(),savedAt:Date.now(),period:periodText(c),before:{date:c.before.date,weight:c.before.weight,fat:c.before.fat,muscle:c.before.muscle,visceral:c.before.visceral,water:c.before.water||'',protein:c.before.protein||'',mineral:c.before.mineral||'',fatKg:c.before.fatKg||''},after:{date:c.after.date,weight:c.after.weight,fat:c.after.fat,muscle:c.after.muscle,visceral:c.after.visceral,water:c.after.water||'',protein:c.after.protein||'',mineral:c.after.mineral||'',fatKg:c.after.fatKg||''}};
@@ -2019,6 +2020,182 @@ function renderAll(){
   if(homeGo==='bc'&&active()){homeGo=null;setTimeout(()=>{const sec=document.querySelector('.bc-card');if(sec)sec.scrollIntoView({behavior:'smooth',block:'start'})},350)}
 }
 
+/* ---------- 서버 보관 (Supabase): 로그인한 코치의 고객·사진·저장 기록을 서버에도 둠 ---------- */
+// 주소와 공개 키를 넣기 전에는 서버 기능이 모두 꺼져 있고, 앱은 예전처럼 이 휴대폰에만 저장해요.
+const SUPA_URL='',SUPA_KEY='';
+const CLOUD={on:!!(SUPA_URL&&SUPA_KEY),sbP:null,user:null,busy:false,again:false,at:0,msg:'',timer:null,pin:null};
+const sbStore={ // 서버 로그인 정보도 두 곳에 (인앱 브라우저가 한쪽을 지워도 유지)
+  async getItem(k){let v=null;try{v=localStorage.getItem(k)}catch(e){}if(v==null){const d=await DB.get('sb:'+k);if(typeof d==='string')v=d}return v},
+  async setItem(k,v){try{localStorage.setItem(k,v)}catch(e){}await DB.set('sb:'+k,v)},
+  async removeItem(k){try{localStorage.removeItem(k)}catch(e){}await DB.del('sb:'+k)}};
+function sbc(){
+  if(!CLOUD.on)return Promise.resolve(null);
+  if(!CLOUD.sbP)CLOUD.sbP=new Promise(res=>{
+    const done=()=>{try{const sb=window.supabase.createClient(SUPA_URL,SUPA_KEY,{auth:{storage:sbStore,storageKey:'bodylog.sb',persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,flowType:'implicit'}});
+        sb.auth.onAuthStateChange((ev,s)=>{if(ev==='PASSWORD_RECOVERY'&&s&&s.user)setTimeout(()=>recoverPinForm(s.user),0)});res(sb)}catch(e){CLOUD.sbP=null;res(null)}};
+    if(window.supabase&&window.supabase.createClient)return done();
+    const sc=document.createElement('script');sc.src='vendor/supabase-2.119.0.js';sc.onload=done;sc.onerror=()=>{CLOUD.sbP=null;sc.remove();res(null)};document.head.appendChild(sc)});
+  return CLOUD.sbP;
+}
+const cloudErr=e=>{const m=String(e&&e.message||e||'');return /fetch|network|load failed|timeout/i.test(m)?'인터넷 연결을 확인해주세요':/rate|too many|seconds/i.test(m)?'잠시 후 다시 해주세요':'서버 연결에 실패했어요 ('+m.slice(0,60)+')'};
+// 서버 로그인. 서버에 이 이메일 계정이 없으면 만들 수 있음(allowCreate)
+async function cloudSignIn(email,pin,allowCreate){
+  const sb=await sbc();if(!sb)return {err:'서버를 불러오지 못했어요. 인터넷 연결을 확인해주세요'};
+  let r=await sb.auth.signInWithPassword({email,password:pin}).catch(e=>({error:e}));
+  if(r.data&&r.data.session)return {user:r.data.user};
+  const m=String(r.error&&r.error.message||'');
+  if(/not confirmed/i.test(m))return {err:'메일함에서 가입 확인 링크를 먼저 눌러주세요'};
+  if(!/invalid/i.test(m))return {err:cloudErr(r.error)};
+  if(!allowCreate)return {wrong:true};
+  r=await sb.auth.signUp({email,password:pin}).catch(e=>({error:e}));
+  if(r.error)return /already|registered|exists/i.test(r.error.message||'')?{wrong:true}:{err:cloudErr(r.error)};
+  if(!r.data||!r.data.session)return {err:'메일함에서 가입 확인 링크를 눌러주세요. 그다음 다시 로그인하면 서버 보관이 켜져요'};
+  return {user:r.data.user,created:true};
+}
+async function setAccCloud(localId,cloudId){const accounts=(await DB.get('accounts'))||[];const a=accounts.find(x=>x.id===localId);if(a&&a.cloud!==cloudId){a.cloud=cloudId;await DB.set('accounts',accounts)}if(ACC&&ACC.id===localId)ACC.cloud=cloudId}
+// 이 휴대폰 계정을 서버와 연결하고, 지금 있는 고객을 모두 서버에 올림
+async function cloudLink(email,pin){
+  if(!CLOUD.on||!ACC||ACC.demo)return false;const accId=ACC.id,first=!ACC.cloud;
+  const r=await cloudSignIn(email,pin,true);
+  if(!r.user){CLOUD.msg=r.wrong?'다른 휴대폰에서 쓰던 비밀번호와 달라요. 그 비밀번호로 켜주세요':r.err;toast(CLOUD.msg);return false}
+  if(!ACC||ACC.id!==accId)return false;
+  CLOUD.user=r.user;await setAccCloud(accId,r.user.id);
+  const ok=await cloudSync();if(ok&&first)toast(`서버 보관을 켰어요. 고객 ${S.clients.filter(c=>!c.sample).length}명이 서버에 안전하게 있어요`);return ok;
+}
+const imgBlob=v=>v instanceof Blob?v:v&&v.buf?new Blob([v.buf],{type:v.type||'image/jpeg'}):null;
+function refIds(st){const img=new Set(),th=new Set();for(const c of (st&&st.clients)||[]){for(const k of ['before','after']){const p=c[k]&&c[k].photo;if(p&&!String(p).startsWith('sample:'))img.add(p)}for(const h of c.history||[])th.add(h.id)}return {img,th}}
+// 두 기기 기록 합치기: 고객은 하나도 버리지 않고 같은 고객이면 더 최근에 고친 쪽, 지운 고객(gone)은 빼기
+function mergeState(L,R){
+  if(!R||!Array.isArray(R.clients))return L;
+  const gone=new Set([...(L.gone||[]),...(R.gone||[])]);
+  const top=(R.at||0)>(L.at||0)?{...L,...R}:{...R,...L};
+  const pick=new Map();R.clients.forEach(c=>pick.set(c.id,c));
+  L.clients.forEach(c=>{const o=pick.get(c.id);if(!o||(c.updatedAt||0)>=(o.updatedAt||0))pick.set(c.id,c)});
+  const lid=new Set(L.clients.map(c=>c.id));let sample=false;
+  const clients=[...L.clients.map(c=>c.id),...R.clients.map(c=>c.id).filter(id=>!lid.has(id))].filter(id=>!gone.has(id)).map(id=>pick.get(id))
+    .filter(c=>{if(!c.sample)return true;if(sample)return false;sample=true;return true}); // 예시 고객은 하나만
+  return {...top,clients,gone:[...gone].slice(-1000),activeId:L.activeId,at:Math.max(L.at||0,R.at||0)};
+}
+async function cloudFetchImg(id){ // 이 휴대폰에 없는 사진은 서버에서 받아 저장
+  if(!CLOUD.user||!ACC||!ACC.cloud)return null;const sb=await sbc();if(!sb)return null;
+  try{const {data:bl}=await sb.storage.from('photos').download(ACC.cloud+'/img/'+id+'.jpg');if(!bl)return null;const v={type:bl.type||'image/jpeg',buf:await bl.arrayBuffer()};await DB.set('img:'+id,v);return v}catch(e){return null}
+}
+function cloudSoon(ms=4000){if(!CLOUD.on||!ACC||!ACC.cloud)return;clearTimeout(CLOUD.timer);CLOUD.timer=setTimeout(cloudSync,ms)}
+async function cloudSync(){
+  if(!CLOUD.on||!ACC||ACC.demo||!ACC.cloud)return false;
+  if(CLOUD.busy){CLOUD.again=true;return false}
+  CLOUD.busy=true;clearTimeout(CLOUD.timer);const accId=ACC.id;
+  try{
+    const sb=await sbc();if(!sb)throw new Error('network');
+    const {data:{session}}=await sb.auth.getSession();
+    if(!session||session.user.id!==ACC.cloud){CLOUD.user=null;CLOUD.msg='서버 연결이 끊겼어요. 서버 보관 켜기를 다시 눌러주세요';return false}
+    CLOUD.user=session.user;const cid=session.user.id;
+    // 1) 서버 기록을 받아 이 휴대폰 기록과 합치기
+    const {data:row,error}=await sb.from('coach_data').select('data').eq('user_id',cid).maybeSingle();if(error)throw error;
+    if(!ACC||ACC.id!==accId)return false;
+    if(row&&row.data){const was=JSON.stringify(S),M=mergeState(S,row.data);
+      if(JSON.stringify(M)!==was){S=M;if(S.activeId&&!active())S.activeId=null;await DB.set('state:'+accId,JSON.stringify(S));
+        {const c=active();if(c)await Promise.all([ensurePhoto(c.before.photo),ensurePhoto(c.after.photo)])}renderAll()}}
+    // 2) 아직 안 올린 사진·저장 기록 올리기 (기록보다 사진을 먼저)
+    const want=refIds(S),upKey='cloudUp:'+cid,up=new Set((await DB.get(upKey))||[]),keys=new Set(await DB.keys());
+    const put=async(p,bl)=>{const {error}=await sb.storage.from('photos').upload(p,bl,{upsert:true,contentType:'image/jpeg'});if(error)throw error;up.add(p);await DB.set(upKey,[...up])};
+    for(const id of want.img){const p=cid+'/img/'+id+'.jpg';if(up.has(p)||!keys.has('img:'+id))continue;const bl=imgBlob(await DB.get('img:'+id));if(bl)await put(p,bl)}
+    for(const id of want.th){const p=cid+'/thumb/'+id+'.jpg';if(up.has(p))continue;const t=thumbs[id]||(keys.has('thumb:'+id)?await DB.get('thumb:'+id):null);if(t)await put(p,await (await fetch(t)).blob())}
+    // 3) 고객 목록·수치·설정 올리기
+    if(!ACC||ACC.id!==accId)return false;
+    const {error:e2}=await sb.from('coach_data').upsert({user_id:cid,email:session.user.email,coach:S.coach||'',client_count:S.clients.filter(c=>!c.sample).length,plan:S.plan||'free',data:S,updated_at:new Date().toISOString()});if(e2)throw e2;
+    CLOUD.at=Date.now();CLOUD.msg='';const st=$('#saveText');if(st&&!$('#saveState').classList.contains('is-dirty'))st.textContent='서버까지 저장됨';
+    // 4) 새 휴대폰이면 서버에만 있는 사진·저장 기록을 내려받아 둠 (인터넷 없을 때도 보이게)
+    let got=false;const c0=active();
+    for(const id of want.img)if(!keys.has('img:'+id)&&await cloudFetchImg(id)){up.add(cid+'/img/'+id+'.jpg');if(c0&&(c0.before.photo===id||c0.after.photo===id))got=true}
+    for(const id of want.th)if(!keys.has('thumb:'+id)&&!thumbs[id]){try{const {data:bl}=await sb.storage.from('photos').download(cid+'/thumb/'+id+'.jpg');if(bl){const t=await blobToDataURL(bl);thumbs[id]=t;await DB.set('thumb:'+id,t);up.add(cid+'/thumb/'+id+'.jpg')}}catch(e){}}
+    await DB.set(upKey,[...up]);
+    if(got&&ACC&&ACC.id===accId){const c=active();if(c)await Promise.all([ensurePhoto(c.before.photo),ensurePhoto(c.after.photo)]);renderMain()}
+    return true;
+  }catch(e){CLOUD.msg='인터넷이 연결되면 서버에 올릴게요';cloudSoon(30000);return false}
+  finally{CLOUD.busy=false;if(CLOUD.again){CLOUD.again=false;cloudSoon(1000)}}
+}
+// 앱을 열 때: 서버와 연결된 계정이면 맞추기, 아니면 서버 보관 켜기 안내
+async function cloudAfterOpen(){
+  const pin=CLOUD.pin;CLOUD.pin=null;
+  if(!CLOUD.on||!ACC||ACC.demo)return;
+  const a=((await DB.get('accounts'))||[]).find(x=>x.id===ACC.id);if(a&&a.cloud)ACC.cloud=a.cloud;
+  if(pin)return cloudLink(ACC.email,pin); // 방금 비밀번호로 로그인: 서버에도 로그인(처음이면 서버 보관 켜고 고객 올리기)
+  if(ACC.cloud){const ok=await cloudSync();if(!ok&&!CLOUD.user&&!/인터넷/.test(CLOUD.msg))cloudOffer(true);return}
+  cloudOffer();
+}
+function cloudOffer(again){
+  if(!CLOUD.on||!ACC||ACC.demo||$('#modalRoot').innerHTML)return;
+  try{if(!again&&Date.now()<(+localStorage.getItem('bodylog.cloudLater')||0))return}catch(e){}
+  modal(`<span class="pro-tag" style="align-self:flex-start">☁ 서버 보관</span><h3>${again?'서버에 다시 연결해주세요':'고객 기록을 서버에 보관하세요'}</h3>
+    <p style="margin:0;line-height:1.6;font-size:14px">${again?'서버 연결이 끊겨서 지금은 이 휴대폰에만 저장되고 있어요.':'지금은 고객 기록이 <b>이 휴대폰 안에만</b> 있어요.'}<br>서버 보관을 켜면 <b>휴대폰을 바꾸거나 앱을 지워도</b> 같은 이메일로 로그인하면 고객과 사진이 그대로 돌아와요.</p>
+    <p style="margin:0;color:var(--muted);font-size:13px">로그인: ${esc(ACC.email)}</p>
+    <label class="form-field">비밀번호 (숫자 6자리)<input id="cl-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="current-password"></label>
+    <p id="cl-err" class="auth__err" hidden></p>
+    <div class="row"><button type="button" class="btn btn--line" id="cl-later">나중에</button><span class="grow"></span><button type="button" class="btn btn--primary" id="cl-go">서버 보관 켜기</button></div>`,sh=>{
+    const inp=sh.querySelector('#cl-pin');inp.addEventListener('input',()=>{inp.value=inp.value.replace(/\D/g,'').slice(0,6)});
+    sh.querySelector('#cl-later').addEventListener('click',()=>{try{localStorage.setItem('bodylog.cloudLater',String(Date.now()+864e5))}catch(e){}closeModal()});
+    sh.querySelector('#cl-go').addEventListener('click',async()=>{const err=m=>{const p=sh.querySelector('#cl-err');p.textContent=m;p.hidden=false};
+      const accounts=(await DB.get('accounts'))||[],a=accounts.find(x=>x.id===ACC.id),pin=inp.value;
+      if(!a||a.hash!==await pinHash(pin,a.salt))return err('비밀번호가 맞지 않아요.');
+      const b=sh.querySelector('#cl-go');b.disabled=true;b.textContent='서버에 올리는 중…';
+      if(await cloudLink(ACC.email,pin))closeModal();else{b.disabled=false;b.textContent='서버 보관 켜기';err(CLOUD.msg||'서버 연결에 실패했어요')}})});
+}
+function cloudBox(){ // 코치 정보 창 안의 서버 보관 상태
+  if(!CLOUD.on||!ACC||ACC.demo)return '';
+  const on=ACC.cloud&&CLOUD.user,t=CLOUD.at?new Date(CLOUD.at):null;
+  return `<div style="background:var(--accent-soft);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px"><b style="font-size:14px">☁ 서버 보관 ${on?'켜짐':'꺼짐'}</b>
+    <small style="color:var(--muted);line-height:1.5">${on?`고객 기록과 사진이 서버에도 저장돼요. 휴대폰을 바꿔도 같은 이메일로 로그인하면 그대로예요.${t?`<br>마지막 서버 저장: ${t.getHours()}:${String(t.getMinutes()).padStart(2,'0')}`:''}${CLOUD.msg?`<br>${esc(CLOUD.msg)}`:''}`:'지금은 이 휴대폰에만 저장돼요. 켜면 휴대폰을 바꾸거나 앱을 지워도 고객이 그대로 돌아와요.'}</small>
+    <button type="button" class="btn btn--line btn--sm" style="align-self:flex-start" data-cloud="${on?'now':'on'}">${on?'지금 서버에 저장':'서버 보관 켜기'}</button></div>`;
+}
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-cloud]');if(!b)return;
+  if(b.dataset.cloud==='on'){closeModal();cloudOffer(true);return}
+  if(b.dataset.cloud==='now'){b.disabled=true;b.textContent='저장 중…';await persist();const ok=await cloudSync();b.disabled=false;b.textContent='지금 서버에 저장';toast(ok?'서버에 저장했어요':(CLOUD.msg||'서버 저장에 실패했어요'))}});
+addEventListener('online',()=>cloudSoon(500));
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')cloudSoon(500)});
+// 새 휴대폰: 이 휴대폰에 없는 계정이면 서버에서 찾아 고객을 내려받고 로그인
+async function cloudLogin(email,pin,err){
+  const r=await cloudSignIn(email,pin,false);
+  if(!r.user)return err(r.wrong?'이메일 또는 비밀번호가 맞지 않아요. (서버 보관을 켜지 않은 계정은 가입했던 휴대폰에서만 열려요)':r.err);
+  return cloudEnter(r.user,email,pin);
+}
+async function cloudEnter(user,email,pin){
+  const accounts=(await DB.get('accounts'))||[];
+  let a=accounts.find(x=>x.cloud===user.id)||accounts.find(x=>x.email===email);
+  if(!a){a={id:'c'+uid(),email,createdAt:Date.now(),agreedAt:Date.now()};accounts.push(a)}
+  a.cloud=user.id;a.salt=uid()+uid();a.hash=await pinHash(pin,a.salt);await DB.set('accounts',accounts);
+  let n=0;try{const sb=await sbc();const {data:row}=await sb.from('coach_data').select('data').eq('user_id',user.id).maybeSingle();
+    if(row&&row.data&&Array.isArray(row.data.clients)){n=row.data.clients.filter(c=>!c.sample).length;const mine=await DB.get('state:'+a.id);let L=null;try{L=mine&&JSON.parse(mine)}catch(e){}
+      await DB.set('state:'+a.id,JSON.stringify(L&&Array.isArray(L.clients)?mergeState(L,row.data):row.data))}}catch(e){}
+  CLOUD.user=user;fails=0;lockUntil=0;sess.set(a.id);await openAccount({id:a.id,email});if(n)toast(`서버에서 고객 ${n}명을 불러왔어요`);
+}
+// 이메일로 받은 링크를 누르고 돌아왔을 때: 새 비밀번호 정하기
+function recoverPinForm(user){
+  $('#auth').innerHTML=`<div class="auth__card"><div class="brand"><span class="brand__mark" aria-hidden="true"><i></i><i></i></span><div><b>BODYLOG</b><small>새 비밀번호 정하기</small></div></div>
+    <form id="rcForm" style="display:flex;flex-direction:column;gap:12px" novalidate><p class="auth__note" style="text-align:left">${esc(user.email||'')} 계정의 새 비밀번호를 정해주세요. 고객 기록은 그대로 남아요.</p>
+    <label class="form-field">새 비밀번호 (숫자 6자리)<input id="rc-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></label>
+    <label class="form-field">새 비밀번호 확인<input id="rc-pin2" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password"></label>
+    <p id="rc-err" class="auth__err" hidden></p><button type="submit" class="btn btn--primary" style="width:100%;height:48px">비밀번호 바꾸고 로그인</button></form></div>`;
+  $('#auth').hidden=false;document.body.classList.add('locked');
+  document.querySelectorAll('#auth [inputmode=numeric]').forEach(i=>i.addEventListener('input',()=>{i.value=i.value.replace(/\D/g,'').slice(0,6)}));
+  $('#rcForm').addEventListener('submit',async e=>{e.preventDefault();const err=m=>{const p=$('#rc-err');p.textContent=m;p.hidden=false};const pin=$('#rc-pin').value;
+    if(!/^\d{6}$/.test(pin))return err('비밀번호는 숫자 6자리로 입력해주세요.');if(pin!==$('#rc-pin2').value)return err('새 비밀번호 확인이 일치하지 않습니다.');
+    if(/^(\d)\1{5}$/.test(pin)||'0123456789'.includes(pin)||'9876543210'.includes(pin))return err('111111, 123456 같은 쉬운 번호는 쓸 수 없어요.');
+    const sb=await sbc();const {data,error}=sb?await sb.auth.updateUser({password:pin}).catch(x=>({error:x})):{error:'x'};if(error)return err(cloudErr(error));
+    try{history.replaceState(null,'',location.pathname)}catch(x){}
+    await cloudEnter(data.user||user,String((data.user||user).email||'').toLowerCase(),pin);toast('비밀번호를 바꿨어요')});
+}
+async function cloudSetPin(pin){if(!CLOUD.on||!ACC||!ACC.cloud)return;const sb=await sbc();if(!sb)return;const {data:{session}}=await sb.auth.getSession();if(!session)return;const {error}=await sb.auth.updateUser({password:pin}).catch(e=>({error:e}));if(error)toast('서버 비밀번호는 못 바꿨어요. 다른 휴대폰에서는 예전 비밀번호로 로그인해주세요')}
+// 회원 탈퇴: 서버의 사진과 계정도 지움
+async function cloudDeleteAll(){
+  if(!CLOUD.on||!ACC||!ACC.cloud)return true;const sb=await sbc();if(!sb)return false;
+  const {data:{session}}=await sb.auth.getSession();if(!session||session.user.id!==ACC.cloud)return false;const cid=session.user.id;
+  try{for(const dir of ['img','thumb']){for(;;){const {data,error}=await sb.storage.from('photos').list(cid+'/'+dir,{limit:100});if(error)throw error;if(!data||!data.length)break;
+        const {error:e2}=await sb.storage.from('photos').remove(data.map(f=>cid+'/'+dir+'/'+f.name));if(e2)throw e2;if(data.length<100)break}}
+    const {error}=await sb.rpc('delete_me');if(error)throw error;await sb.auth.signOut({scope:'local'}).catch(()=>{});CLOUD.user=null;await DB.del('cloudUp:'+cid);return true}catch(e){return false}
+}
+async function cloudLogout(){if(!CLOUD.on)return;clearTimeout(CLOUD.timer);if(ACC&&ACC.cloud)await Promise.race([cloudSync(),new Promise(r=>setTimeout(r,6000))]);const sb=await sbc();if(sb)await sb.auth.signOut({scope:'local'}).catch(()=>{});CLOUD.user=null;CLOUD.at=0;CLOUD.msg=''}
+
 /* ---------- boot ---------- */
 async function openAccount(acc,{coachName}={}){
   ACC=acc;S={coach:'코치',club:'핏코치',plan:'free',wmText:'',wmOff:false,activeId:null,face:true,ratio:'916',showName:false,showNums:true,clients:[]};mode=null;query='';
@@ -2032,6 +2209,7 @@ async function openAccount(acc,{coachName}={}){
   await Promise.all(S.clients.flatMap(c=>[...(c.history||[]).map(async h=>{if(!h.thumb){const t=await DB.get('thumb:'+h.id);if(t)thumbs[h.id]=t}})]));
   $('#auth').hidden=true;document.body.classList.remove('locked');
   renderAll();
+  cloudAfterOpen();
   try{await document.fonts.ready;drawAll()}catch(e){}
 }
 
@@ -2045,7 +2223,7 @@ async function pinHash(pin,salt){
 const sess={get(){try{return localStorage.getItem('bodylog.session')}catch(e){return null}},set(v){try{v?localStorage.setItem('bodylog.session',v):localStorage.removeItem('bodylog.session')}catch(e){}v?DB.set('session',v):DB.del('session')}}; // kept in both places so in-app browsers that clear one still stay logged in
 let authMode='login',fails=0,lockUntil=0;
 const TERMS=`<p><b>1. 저장하는 정보</b><br>코치 이메일, 고객 이름·전화번호, 비포·애프터 사진, 체중·체지방률·골격근량 등 인바디 기록, 메모.</p>
-<p><b>2. 저장 위치</b><br>지금은 이 휴대폰(브라우저) 안에만 저장되고, 회사 서버로 보내지지 않아요.</p>
+<p><b>2. 저장 위치</b><br>${CLOUD.on?'이 휴대폰과 함께, 서버 보관을 켜면 회사가 쓰는 서버(Supabase)에도 저장돼요. 코치 본인만 볼 수 있어요.':'지금은 이 휴대폰(브라우저) 안에만 저장되고, 회사 서버로 보내지지 않아요.'}</p>
 <p><b>3. 고객 동의</b><br>사진과 인바디 기록은 건강 관련 정보예요. 코치는 기록하기 전에 고객 본인의 동의를 받아야 하고, 공유할 때는 얼굴 가림을 쓰고 동의한 범위에서만 써주세요.</p>
 <p><b>4. 보관과 삭제</b><br>회원 탈퇴를 하면 계정과 고객 기록·사진이 모두 바로 지워지고 되돌릴 수 없어요.</p>
 <p><b>5. 이용 제한</b><br>만 14세 미만은 가입할 수 없어요. 다른 사람의 사진을 동의 없이 올리거나 퍼뜨리면 안 돼요.</p>
@@ -2064,7 +2242,7 @@ function renderWelcome(msg=''){
     <p id="a-err" class="auth__err" style="text-align:center" ${msg?'':'hidden'}>${esc(msg)}</p>
     ${/KAKAOTALK|NAVER\(|Instagram|FBAN|FBAV|Line\//i.test(navigator.userAgent)?`<p class="auth__err" style="background:var(--danger-soft);border-radius:12px;padding:10px 12px;line-height:1.55"><b>카톡 안에서 열면 창을 닫을 때 계정과 고객 기록이 지워질 수 있어요.</b><br>아래 오른쪽 공유 버튼(↑)을 눌러 <b>'Safari로 열기'</b>(갤럭시는 '다른 브라우저로 열기')를 눌러 사용해주세요.</p>`:''}
     <button type="button" class="auth__demo" data-auth="demo">가입 없이 둘러보기</button>
-    <p class="auth__note">지금은 이 휴대폰(브라우저)에만 계정과 고객 기록이 저장돼요.</p>
+    <p class="auth__note">${CLOUD.on?'고객 기록은 서버에도 안전하게 보관돼요. 휴대폰을 바꿔도 같은 이메일로 로그인하면 그대로예요.':'지금은 이 휴대폰(브라우저)에만 계정과 고객 기록이 저장돼요.'}</p>
   </div>`;
   $('#auth').hidden=false;document.body.classList.add('locked');
 }
@@ -2077,7 +2255,7 @@ function renderAuth(msg=''){
     <div class="lseg" role="tablist"><button type="button" data-auth="login" class="${su?'':'is-on'}">로그인</button><button type="button" data-auth="signup" class="${su?'is-on':''}">회원가입</button></div>
     <form id="authForm" style="display:flex;flex-direction:column;gap:12px" novalidate>
       <label class="form-field">이메일 (아이디)<input id="a-email" type="email" inputmode="email" autocomplete="username" placeholder="coach@example.com"></label>
-      ${rs?`<p class="wel__lab" style="margin:0">비밀번호 받는 방법</p><div class="fpw"><button type="button" data-auth="find-mail">✉ 이메일로 받기<small>준비 중</small></button><button type="button" class="k" data-auth="find-kakao">카톡으로 받기<small>준비 중</small></button></div><p class="wel__lab" style="margin:4px 0 0">이 휴대폰에서 바로 바꾸기</p>`:''}
+      ${rs?`<p class="wel__lab" style="margin:0">비밀번호 받는 방법</p><div class="fpw"><button type="button" data-auth="find-mail">✉ 이메일로 받기<small>${CLOUD.on?'서버 보관 계정':'준비 중'}</small></button><button type="button" class="k" data-auth="find-kakao">카톡으로 받기<small>준비 중</small></button></div><p class="wel__lab" style="margin:4px 0 0">이 휴대폰에서 바로 바꾸기</p>`:''}
       ${rs?'<p class="auth__note" style="text-align:left">가입한 이메일과 새 비밀번호를 넣으면 비밀번호가 바뀌어요. 고객 기록은 그대로 남아요.</p>':''}
       <label class="form-field">${rs?'새 비밀번호':'비밀번호'} (숫자 6자리)<input id="a-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="${su||rs?'new-password':'current-password'}" placeholder="••••••"></label>
       ${rs?`<label class="form-field">새 비밀번호 확인<input id="a-pin2" type="password" inputmode="numeric" maxlength="6" autocomplete="new-password" placeholder="••••••"></label>`:''}
@@ -2091,7 +2269,7 @@ function renderAuth(msg=''){
     </form>
     ${/KAKAOTALK|NAVER\(|Instagram|FBAN|FBAV|Line\//i.test(navigator.userAgent)?`<p class="auth__err" style="background:var(--danger-soft);border-radius:12px;padding:10px 12px;line-height:1.55"><b>카톡 안에서 열면 창을 닫을 때 계정과 고객 기록이 지워질 수 있어요.</b><br>아래 오른쪽 공유 버튼(↑)을 눌러 <b>'Safari로 열기'</b>(갤럭시는 '다른 브라우저로 열기')를 눌러 사용해주세요.</p>`:''}
     <button type="button" class="auth__demo" data-auth="demo">가입 없이 둘러보기</button>
-    <p class="auth__note">지금은 이 휴대폰(브라우저)에만 계정과 고객 기록이 저장돼요. 고객 사진은 외부로 전송되지 않습니다.</p>
+    <p class="auth__note">${CLOUD.on?'고객 기록과 사진은 서버에 코치 본인만 볼 수 있게 보관돼요.':'지금은 이 휴대폰(브라우저)에만 계정과 고객 기록이 저장돼요. 고객 사진은 외부로 전송되지 않습니다.'}</p>
   </div>`;
   $('#auth').hidden=false;document.body.classList.add('locked');
   $('#a-email').value=$('#a-email').value||'';
@@ -2111,13 +2289,14 @@ async function onAuth(e){
     if(pin!==$('#a-pin2').value)return err('새 비밀번호 확인이 일치하지 않습니다.');
     if(weak)return err('111111, 123456 같은 쉬운 번호는 쓸 수 없어요.');
     a.salt=uid()+uid();a.hash=await pinHash(pin,a.salt);await DB.set('accounts',accounts);
-    fails=0;lockUntil=0;authMode='login';sess.set(a.id);await openAccount({id:a.id,email:a.email});toast('비밀번호를 바꿨어요');return;
+    fails=0;lockUntil=0;authMode='login';sess.set(a.id);await openAccount({id:a.id,email:a.email});await cloudSetPin(pin);toast('비밀번호를 바꿨어요');return;
   }
   if(authMode==='signup'){
     if(pin!==$('#a-pin2').value)return err('비밀번호 확인이 일치하지 않습니다.');
     if(weak)return err('111111, 123456 같은 쉬운 번호는 쓸 수 없어요.');
     if(!$('#a-agree').checked)return err('이용약관과 개인정보 처리에 동의해주세요.');
     if(accounts.some(a=>a.email===email))return err('이미 가입된 이메일입니다. 로그인해주세요.');
+    if(CLOUD.on){const r=await cloudSignIn(email,pin,true);if(r.wrong)return err('이미 가입된 이메일입니다. 로그인해주세요.');if(r.user&&!r.created)return cloudEnter(r.user,email,pin);if(r.user)CLOUD.pin=pin}
     const salt=uid()+uid(),acc={id:'c'+uid(),email,salt,hash:await pinHash(pin,salt),createdAt:Date.now(),agreedAt:Date.now()};
     accounts.push(acc);await DB.set('accounts',accounts);
     // first account on this device keeps the records made before sign-up existed
@@ -2126,21 +2305,25 @@ async function onAuth(e){
   }
   if(Date.now()<lockUntil)return err(`잠시 후 다시 시도해주세요 (${Math.ceil((lockUntil-Date.now())/1000)}초).`);
   const acc=accounts.find(a=>a.email===email);
-  if(!acc)return err(noAcc);
+  if(!acc)return CLOUD.on?cloudLogin(email,pin,err):err(noAcc);
+  if(acc.hash!==await pinHash(pin,acc.salt)&&CLOUD.on&&acc.cloud){const r=await cloudSignIn(email,pin,false);if(r.user&&r.user.id===acc.cloud)return cloudEnter(r.user,email,pin)} // 다른 휴대폰에서 비밀번호를 바꾼 경우
   if(acc.hash!==await pinHash(pin,acc.salt)){fails++;if(fails>=5){lockUntil=Date.now()+30000;fails=0}return err('이메일 또는 비밀번호가 맞지 않습니다.')}
-  fails=0;sess.set(acc.id);await openAccount({id:acc.id,email:acc.email});
+  fails=0;sess.set(acc.id);CLOUD.pin=pin;await openAccount({id:acc.id,email:acc.email});
 }
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-auth]');if(!b)return;
   if(b.dataset.auth==='demo'){sess.set('demo');await openAccount({id:'demo',email:'',demo:true},{coachName:'코치'});toast('둘러보기 모드예요. 기록은 이 기기에만 남아요');return}
   if(b.dataset.auth==='kakao'){const p=$('#a-err');if(p){p.textContent=SOON_KAKAO;p.hidden=false}return}
+  if(b.dataset.auth==='find-mail'&&CLOUD.on){const p=$('#a-err'),say=m=>{if(p){p.textContent=m;p.hidden=false}};const email=($('#a-email').value||'').trim().toLowerCase();if(!emailOk(email))return say('위 칸에 가입한 이메일을 먼저 넣어주세요.');
+    const sb=await sbc();const {error}=sb?await sb.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname}).catch(x=>({error:x})):{error:'x'};say(error?cloudErr(error):'메일을 보냈어요. 메일 속 링크를 누르면 새 비밀번호를 정할 수 있어요. (서버 보관을 켠 계정만 · 스팸함도 확인)');return}
   if(b.dataset.auth==='find-mail'||b.dataset.auth==='find-kakao'){const p=$('#a-err');if(p){p.textContent=SOON_FIND;p.hidden=false}return}
   authMode=b.dataset.auth;renderAuth()});
-async function logout(){await persist();sess.set(null);ACC=null;closeModal();renderAuth()}
+async function logout(){await persist();await cloudLogout();sess.set(null);ACC=null;closeModal();renderAuth()}
 
 (()=>{const sp=$('#splash');if(!sp)return;let done=false;const out=()=>{if(done)return;done=true;sp.classList.add('is-out');setTimeout(()=>sp.remove(),500)};
   sp.addEventListener('click',out);setTimeout(out,1800)})();
 (async()=>{
   await DB.open();
+  if(CLOUD.on)sbc();
   try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
   const sid=sess.get()||await DB.get('session');
   if(sid==='demo')return openAccount({id:'demo',email:'',demo:true},{coachName:'코치'});
