@@ -7,6 +7,7 @@ on:
     paths:
       - index.html
       - mp/**
+      - vendor/**
       - app/**
       - .github/workflows/android.yml
 
@@ -33,6 +34,7 @@ jobs:
           rm -rf www && mkdir -p www/mp
           cp ../index.html www/index.html
           cp ../mp/* www/mp/
+          if [ -d ../vendor ]; then mkdir -p www/vendor && cp ../vendor/* www/vendor/; fi
       - run: npm ci
       - run: npx cap sync android
       - name: 설치 파일(AAB, APK) 만들기
