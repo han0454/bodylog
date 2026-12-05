@@ -2022,7 +2022,7 @@ function renderAll(){
 
 /* ---------- 서버 보관 (Supabase): 로그인한 코치의 고객·사진·저장 기록을 서버에도 둠 ---------- */
 // 주소와 공개 키를 넣기 전에는 서버 기능이 모두 꺼져 있고, 앱은 예전처럼 이 휴대폰에만 저장해요.
-const SUPA_URL='',SUPA_KEY='';
+const SUPA_URL='https://cgsqbblynqytntzpjods.supabase.co',SUPA_KEY='sb_publishable_mROzHSE99biq_FQ14jyXug_ajGKeWnW';
 const CLOUD={on:!!(SUPA_URL&&SUPA_KEY),sbP:null,user:null,busy:false,again:false,at:0,msg:'',timer:null,pin:null};
 const sbStore={ // 서버 로그인 정보도 두 곳에 (인앱 브라우저가 한쪽을 지워도 유지)
   async getItem(k){let v=null;try{v=localStorage.getItem(k)}catch(e){}if(v==null){const d=await DB.get('sb:'+k);if(typeof d==='string')v=d}return v},
