@@ -13,6 +13,7 @@ create table if not exists public.coach_data (
 );
 alter table public.coach_data enable row level security;
 -- 새 Supabase 프로젝트는 표를 앱에 자동으로 열어주지 않아서, 로그인한 코치에게만 열어줌 (본인 줄만 보이는 건 아래 규칙이 막음)
+grant usage on schema public to authenticated;
 grant select, insert, update, delete on table public.coach_data to authenticated;
 revoke all on table public.coach_data from anon;
 
